@@ -68,3 +68,47 @@ Notes:
 - The script prefers a local clone at `thirdparty/dinov3/`. If that path does not exist, it falls back to `torch.hub` and fetches `facebookresearch/dinov3` from GitHub.
 - DINOv3 ViT models expect image sizes that are multiples of patch size `16`; the script snaps each requested input size to the nearest smaller multiple of `16`.
 - `--max-edge` is kept as a legacy single-scale alias. Prefer `--scales` for comparing detail retention across fixed input resolutions.
+
+## C-RADIOv4 feature visualization
+
+This repo also includes a matching script for NVIDIA `C-RADIOv4-SO400M`, using the local Hugging Face model files under `weights/nvidia/C-RADIOv4-SO400M/`.
+
+### Run
+
+```bash
+python scripts/visualize_cradio.py
+```
+
+指定目录：
+
+```bash
+python scripts/visualize_cradio.py --input-dir /path/to/your/images
+```
+
+多尺度对比：
+
+```bash
+python scripts/visualize_cradio.py --input assets/1.jpg --scales 512,1024
+```
+
+裁块分析小目标：
+
+```bash
+python scripts/visualize_cradio.py \
+  --input assets/1.jpg \
+  --crop 120,200,360,440 \
+  --scales 512,1024
+```
+
+Default behavior:
+
+- reads every image under `assets/`
+- loads the local model from `weights/nvidia/C-RADIOv4-SO400M/`
+- writes outputs to `outputs/cradio_v4_viz/`
+- uses the model's native `[0,1]` image input path instead of manual mean/std normalization
+
+Generated outputs:
+
+- `overview_scale_*/*.png`: input image, patch PCA pseudo-color map, patch-to-patch similarity heatmaps
+- `retrieval_scale_*/*.png`: nearest-neighbor retrieval results using the summary feature
+- `retrieval_similarity_scale_*.npy`: cosine similarity matrix for each tested input size
