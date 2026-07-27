@@ -27,6 +27,7 @@ Default behavior:
 - reads every image under `assets/`
 - loads `weights/dinov3/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth`
 - writes outputs to `outputs/dinov3_viz/`
+- uses the official SAT-493M normalization for DINOv3 satellite weights
 
 Generated outputs:
 
@@ -34,12 +35,30 @@ Generated outputs:
 - `retrieval/*_retrieval.png`: nearest-neighbor retrieval results using the global feature
 - `retrieval_similarity.npy`: cosine similarity matrix for the current image set
 
+多尺度对比：
+
+```bash
+python scripts/visualize_dinov3.py --input assets/1.jpg --scales 512,1024,1536
+```
+
+这里的 `512,1024,1536` 表示三次独立推理，输入分别会被直接 resize 成
+`512x512`、`1024x1024`、`1536x1536`。
+
+裁块分析小目标：
+
+```bash
+python scripts/visualize_dinov3.py \
+  --input assets/1.jpg \
+  --scales 512,1024 \
+  --crop 120,200,360,440
+```
+
 Useful flags:
 
 ```bash
 python scripts/visualize_dinov3.py \
   --input assets/1.jpg \
-  --max-edge 1024 \
+  --scales 1024 \
   --topk 4 \
   --query-points 0.5,0.5;0.2,0.8;0.8,0.2
 ```
@@ -47,4 +66,5 @@ python scripts/visualize_dinov3.py \
 Notes:
 
 - The script prefers a local clone at `thirdparty/dinov3/`. If that path does not exist, it falls back to `torch.hub` and fetches `facebookresearch/dinov3` from GitHub.
-- DINOv3 ViT models expect image sizes that are multiples of patch size `16`; the script resizes images accordingly before inference.
+- DINOv3 ViT models expect image sizes that are multiples of patch size `16`; the script snaps each requested input size to the nearest smaller multiple of `16`.
+- `--max-edge` is kept as a legacy single-scale alias. Prefer `--scales` for comparing detail retention across fixed input resolutions.

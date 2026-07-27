@@ -18,14 +18,16 @@ from sklearn.decomposition import PCA
 
 
 PATCH_SIZE = 16
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+SAT493M_MEAN = np.array([0.430, 0.411, 0.296], dtype=np.float32)
+SAT493M_STD = np.array([0.213, 0.156, 0.143], dtype=np.float32)
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 
 
 @dataclass
 class ImageFeatures:
     image_path: Path
+    sample_name: str
+    scale: int
     display_image: np.ndarray
     patch_tokens: np.ndarray
     cls_token: np.ndarray
@@ -80,10 +82,18 @@ def parse_args() -> argparse.Namespace:
         help="Inference device.",
     )
     parser.add_argument(
+        "--scales",
+        default="512,1024",
+        help=(
+            "Comma-separated fixed square input sizes, for example: 512,1024,1536. "
+            "Each scale generates a separate overview and retrieval set."
+        ),
+    )
+    parser.add_argument(
         "--max-edge",
         type=int,
-        default=896,
-        help="Resize images so the longest edge is at most this value before inference.",
+        default=None,
+        help="Legacy single-scale alias. If set, overrides --scales with one fixed input size.",
     )
     parser.add_argument(
         "--topk",
@@ -97,6 +107,14 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Semicolon-separated normalized patch query coordinates for similarity maps, "
             "for example: 0.5,0.5;0.2,0.8"
+        ),
+    )
+    parser.add_argument(
+        "--crop",
+        default=None,
+        help=(
+            "Optional crop box on the original image before resizing, formatted as x1,y1,x2,y2. "
+            "Useful for zooming into small targets."
         ),
     )
     return parser.parse_args()
@@ -129,6 +147,38 @@ def parse_query_points(raw_points: str) -> list[tuple[float, float]]:
     return points
 
 
+def parse_scales(raw_scales: str, max_edge: int | None) -> list[int]:
+    if max_edge is not None:
+        return [max_edge]
+
+    scales: list[int] = []
+    for chunk in raw_scales.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        scale = int(chunk)
+        if scale < PATCH_SIZE:
+            raise ValueError(f"Scale must be >= {PATCH_SIZE}, got {scale}.")
+        scale = max(PATCH_SIZE, (scale // PATCH_SIZE) * PATCH_SIZE)
+        if scale not in scales:
+            scales.append(scale)
+    if not scales:
+        raise ValueError("At least one inference scale is required.")
+    return scales
+
+
+def parse_crop(raw_crop: str | None) -> tuple[int, int, int, int] | None:
+    if raw_crop is None:
+        return None
+    parts = [int(part.strip()) for part in raw_crop.split(",")]
+    if len(parts) != 4:
+        raise ValueError("Crop must be x1,y1,x2,y2.")
+    x1, y1, x2, y2 = parts
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError("Crop must satisfy x2>x1 and y2>y1.")
+    return x1, y1, x2, y2
+
+
 def list_images(input_path: Path) -> list[Path]:
     if input_path.is_file():
         return [input_path]
@@ -142,26 +192,36 @@ def list_images(input_path: Path) -> list[Path]:
     return image_paths
 
 
-def resize_to_patch_multiple(width: int, height: int, max_edge: int) -> tuple[int, int]:
-    scale = min(1.0, max_edge / max(width, height))
-    scaled_width = max(PATCH_SIZE, int(round(width * scale)))
-    scaled_height = max(PATCH_SIZE, int(round(height * scale)))
-    scaled_width = max(PATCH_SIZE, (scaled_width // PATCH_SIZE) * PATCH_SIZE)
-    scaled_height = max(PATCH_SIZE, (scaled_height // PATCH_SIZE) * PATCH_SIZE)
-    return scaled_width, scaled_height
+def resolve_square_size(size: int) -> int:
+    if size < PATCH_SIZE:
+        raise ValueError(f"Input size must be >= {PATCH_SIZE}, got {size}.")
+    return max(PATCH_SIZE, (size // PATCH_SIZE) * PATCH_SIZE)
 
 
-def preprocess_image(image_path: Path, max_edge: int) -> tuple[torch.Tensor, np.ndarray, tuple[int, int]]:
+def preprocess_image(
+    image_path: Path,
+    input_size: int,
+    crop_box: tuple[int, int, int, int] | None,
+) -> tuple[torch.Tensor, np.ndarray, tuple[int, int], str]:
     with Image.open(image_path) as image:
         image = image.convert("RGB")
-        width, height = image.size
-        new_width, new_height = resize_to_patch_multiple(width, height, max_edge)
-        resized = image.resize((new_width, new_height), Image.BICUBIC)
+        sample_name = image_path.stem
+        if crop_box is not None:
+            x1, y1, x2, y2 = crop_box
+            width0, height0 = image.size
+            x1 = min(max(0, x1), width0 - 1)
+            y1 = min(max(0, y1), height0 - 1)
+            x2 = min(max(x1 + 1, x2), width0)
+            y2 = min(max(y1 + 1, y2), height0)
+            image = image.crop((x1, y1, x2, y2))
+            sample_name = f"{sample_name}_crop_{x1}_{y1}_{x2}_{y2}"
+        fixed_size = resolve_square_size(input_size)
+        resized = image.resize((fixed_size, fixed_size), Image.BICUBIC)
 
     image_array = np.asarray(resized, dtype=np.float32) / 255.0
-    normalized = (image_array - IMAGENET_MEAN) / IMAGENET_STD
+    normalized = (image_array - SAT493M_MEAN) / SAT493M_STD
     tensor = torch.from_numpy(normalized.transpose(2, 0, 1)).unsqueeze(0)
-    return tensor, image_array, (new_height // PATCH_SIZE, new_width // PATCH_SIZE)
+    return tensor, image_array, (fixed_size // PATCH_SIZE, fixed_size // PATCH_SIZE), sample_name
 
 
 def load_model(weights_path: Path, repo_dir: Path, device: torch.device) -> torch.nn.Module:
@@ -330,7 +390,7 @@ def render_overview(
         axes[idx].axis("off")
         fig.colorbar(heatmap, ax=axes[idx], fraction=0.046, pad=0.04)
 
-    fig.suptitle(features.image_path.name)
+    fig.suptitle(f"{features.image_path.name} | scale={features.scale}")
     fig.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=180, bbox_inches="tight")
@@ -359,7 +419,9 @@ def render_retrieval(
     for plot_idx, match_idx in enumerate(ranking, start=1):
         axes[plot_idx].imshow(gallery[match_idx].display_image)
         score = similarities[match_idx]
-        axes[plot_idx].set_title(f"Top {plot_idx}\n{gallery[match_idx].image_path.name}\ncos={score:.3f}")
+        axes[plot_idx].set_title(
+            f"Top {plot_idx}\n{gallery[match_idx].image_path.name}\nscale={gallery[match_idx].scale} cos={score:.3f}"
+        )
         axes[plot_idx].axis("off")
 
     fig.tight_layout()
@@ -379,6 +441,8 @@ def main() -> None:
         args.input = args.input_dir
     device = resolve_device(args.device)
     query_points = parse_query_points(args.query_points)
+    scales = parse_scales(args.scales, args.max_edge)
+    crop_box = parse_crop(args.crop)
     image_paths = list_images(args.input)
 
     print(f"[info] device={device}")
@@ -386,46 +450,50 @@ def main() -> None:
     print(f"[info] loading model with weights: {args.weights}")
     model = load_model(args.weights, args.repo_dir, device)
 
-    all_features: list[ImageFeatures] = []
-    for image_path in image_paths:
-        print(f"[info] extracting features: {image_path}")
-        pixel_values, display_image, grid_size = preprocess_image(image_path, args.max_edge)
-        pixel_values = pixel_values.to(device)
-        patch_tokens, cls_token = extract_tokens(model, pixel_values, grid_size)
-        all_features.append(
-            ImageFeatures(
-                image_path=image_path,
-                display_image=display_image,
-                patch_tokens=patch_tokens,
-                cls_token=cls_token,
-                grid_size=grid_size,
-                resized_size=display_image.shape[:2],
-            )
-        )
-
-    overview_dir = args.output_dir / "overview"
-    retrieval_dir = args.output_dir / "retrieval"
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    for features in all_features:
-        render_overview(
-            features=features,
-            output_path=overview_dir / f"{features.image_path.stem}_overview.png",
-            query_points=query_points,
-        )
+    for scale in scales:
+        print(f"[info] scale={scale}")
+        all_features: list[ImageFeatures] = []
+        for image_path in image_paths:
+            print(f"[info] extracting features: {image_path} @ scale={scale}")
+            pixel_values, display_image, grid_size, sample_name = preprocess_image(image_path, scale, crop_box)
+            pixel_values = pixel_values.to(device)
+            patch_tokens, cls_token = extract_tokens(model, pixel_values, grid_size)
+            all_features.append(
+                ImageFeatures(
+                    image_path=image_path,
+                    sample_name=sample_name,
+                    scale=scale,
+                    display_image=display_image,
+                    patch_tokens=patch_tokens,
+                    cls_token=cls_token,
+                    grid_size=grid_size,
+                    resized_size=display_image.shape[:2],
+                )
+            )
 
-    global_features = normalize_rows(np.stack([item.cls_token for item in all_features], axis=0))
-    similarity_matrix = global_features @ global_features.T
-    for index, features in enumerate(all_features):
-        render_retrieval(
-            query_image=features.display_image,
-            gallery=all_features,
-            similarities=similarity_matrix[index],
-            query_index=index,
-            topk=min(args.topk, max(0, len(all_features) - 1)),
-            output_path=retrieval_dir / f"{features.image_path.stem}_retrieval.png",
-        )
+        overview_dir = args.output_dir / f"overview_scale_{scale}"
+        retrieval_dir = args.output_dir / f"retrieval_scale_{scale}"
+        for features in all_features:
+            render_overview(
+                features=features,
+                output_path=overview_dir / f"{features.sample_name}_overview.png",
+                query_points=query_points,
+            )
 
-    np.save(args.output_dir / "retrieval_similarity.npy", similarity_matrix)
+        global_features = normalize_rows(np.stack([item.cls_token for item in all_features], axis=0))
+        similarity_matrix = global_features @ global_features.T
+        for index, features in enumerate(all_features):
+            render_retrieval(
+                query_image=features.display_image,
+                gallery=all_features,
+                similarities=similarity_matrix[index],
+                query_index=index,
+                topk=min(args.topk, max(0, len(all_features) - 1)),
+                output_path=retrieval_dir / f"{features.sample_name}_retrieval.png",
+            )
+
+        np.save(args.output_dir / f"retrieval_similarity_scale_{scale}.npy", similarity_matrix)
     print(f"[done] wrote visualizations to {args.output_dir}")
 
 
