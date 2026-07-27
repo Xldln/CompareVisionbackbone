@@ -16,6 +16,12 @@ pip install -r requirements.txt
 python scripts/visualize_dinov3.py
 ```
 
+跑指定目录：
+
+```bash
+python scripts/visualize_dinov3.py --input-dir /path/to/your/images
+```
+
 Default behavior:
 
 - reads every image under `assets/`

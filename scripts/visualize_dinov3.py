@@ -41,6 +41,12 @@ def parse_args() -> argparse.Namespace:
         )
     )
     parser.add_argument(
+        "--input-dir",
+        type=Path,
+        default=None,
+        help="Input image directory. Alias for --input when you want to run a whole folder.",
+    )
+    parser.add_argument(
         "--input",
         type=Path,
         default=Path("assets"),
@@ -369,6 +375,8 @@ def normalize_rows(matrix: np.ndarray) -> np.ndarray:
 
 def main() -> None:
     args = parse_args()
+    if args.input_dir is not None:
+        args.input = args.input_dir
     device = resolve_device(args.device)
     query_points = parse_query_points(args.query_points)
     image_paths = list_images(args.input)
