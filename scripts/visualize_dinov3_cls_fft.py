@@ -26,6 +26,7 @@ from visualize_dinov3 import (
     render_overview,
     render_retrieval,
     resolve_device,
+    upsample_patch_map,
 )
 
 
@@ -298,6 +299,61 @@ def render_similarity_matrices(
     plt.close(fig)
 
 
+def cls_patch_similarity_map(
+    patch_tokens: np.ndarray,
+    cls_token: np.ndarray,
+    grid_size: tuple[int, int],
+) -> np.ndarray:
+    patch_norm = patch_tokens / np.linalg.norm(patch_tokens, axis=1, keepdims=True).clip(min=1e-8)
+    cls_norm = cls_token / np.linalg.norm(cls_token).clip(min=1e-8)
+    similarity = patch_norm @ cls_norm
+    h_tokens, w_tokens = grid_size
+    return similarity.reshape(h_tokens, w_tokens)
+
+
+def render_cls_patch_similarity(
+    item: ClsComparisonFeatures,
+    output_path: Path,
+) -> None:
+    base = item.base
+    raw_map = cls_patch_similarity_map(base.patch_tokens, base.cls_token, base.grid_size)
+    processed_map = cls_patch_similarity_map(base.patch_tokens, item.processed_cls_token, base.grid_size)
+    diff_map = processed_map - raw_map
+
+    raw_image = upsample_patch_map(raw_map, base.resized_size)
+    processed_image = upsample_patch_map(processed_map, base.resized_size)
+    diff_image = upsample_patch_map(diff_map, base.resized_size)
+
+    fig, axes = plt.subplots(1, 4, figsize=(16, 4))
+    axes[0].imshow(base.display_image)
+    axes[0].set_title("Input")
+    axes[0].axis("off")
+
+    axes[1].imshow(base.display_image)
+    raw_heatmap = axes[1].imshow(raw_image, cmap="turbo", alpha=0.55, vmin=-1.0, vmax=1.0)
+    axes[1].set_title("Raw CLS vs patch")
+    axes[1].axis("off")
+    fig.colorbar(raw_heatmap, ax=axes[1], fraction=0.046, pad=0.04)
+
+    axes[2].imshow(base.display_image)
+    processed_heatmap = axes[2].imshow(processed_image, cmap="turbo", alpha=0.55, vmin=-1.0, vmax=1.0)
+    axes[2].set_title("FFT CLS vs patch")
+    axes[2].axis("off")
+    fig.colorbar(processed_heatmap, ax=axes[2], fraction=0.046, pad=0.04)
+
+    axes[3].imshow(base.display_image)
+    diff_heatmap = axes[3].imshow(diff_image, cmap="coolwarm", alpha=0.55, vmin=-1.0, vmax=1.0)
+    axes[3].set_title("FFT - raw")
+    axes[3].axis("off")
+    fig.colorbar(diff_heatmap, ax=axes[3], fraction=0.046, pad=0.04)
+
+    fig.suptitle(f"{base.image_path.name} | scale={base.scale}")
+    fig.tight_layout()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+
 def main() -> None:
     args = parse_args()
     if args.input_dir is not None:
@@ -349,6 +405,7 @@ def main() -> None:
             )
 
         overview_dir = args.output_dir / f"overview_scale_{scale}"
+        cls_patch_dir = args.output_dir / f"cls_patch_similarity_scale_{scale}"
         raw_retrieval_dir = args.output_dir / f"retrieval_raw_cls_scale_{scale}"
         processed_retrieval_dir = args.output_dir / f"retrieval_fft_cls_scale_{scale}"
         comparison_dir = args.output_dir / f"retrieval_compare_scale_{scale}"
@@ -358,6 +415,10 @@ def main() -> None:
                 features=item.base,
                 output_path=overview_dir / f"{item.base.sample_name}_overview.png",
                 query_points=query_points,
+            )
+            render_cls_patch_similarity(
+                item=item,
+                output_path=cls_patch_dir / f"{item.base.sample_name}_cls_patch_similarity.png",
             )
 
         raw_features = normalize_rows(np.stack([item.base.cls_token for item in all_features], axis=0))

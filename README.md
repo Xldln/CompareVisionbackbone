@@ -77,6 +77,7 @@ python scripts/visualize_dinov3_cls_fft.py --input assets --scales 512,1024
 
 This writes raw CLS retrieval, FFT-processed CLS retrieval, side-by-side retrieval comparisons, and similarity-matrix comparisons under `outputs/dinov3_cls_fft_viz/`.
 The processed global feature is derived from patch tokens with the FFT/Gaussian/top-k logic in the script.
+It also writes `cls_patch_similarity_scale_*/*_cls_patch_similarity.png`, which overlays raw CLS-to-patch similarity, FFT CLS-to-patch similarity, and their difference on each image.
 
 ## C-RADIOv4 feature visualization
 
