@@ -69,6 +69,15 @@ Notes:
 - DINOv3 ViT models expect image sizes that are multiples of patch size `16`; the script snaps each requested input size to the nearest smaller multiple of `16`.
 - `--max-edge` is kept as a legacy single-scale alias. Prefer `--scales` for comparing detail retention across fixed input resolutions.
 
+### Compare raw CLS and FFT-processed CLS
+
+```bash
+python scripts/visualize_dinov3_cls_fft.py --input assets --scales 512,1024
+```
+
+This writes raw CLS retrieval, FFT-processed CLS retrieval, side-by-side retrieval comparisons, and similarity-matrix comparisons under `outputs/dinov3_cls_fft_viz/`.
+The processed global feature is derived from patch tokens with the FFT/Gaussian/top-k logic in the script.
+
 ## C-RADIOv4 feature visualization
 
 This repo also includes a matching script for NVIDIA `C-RADIOv4-SO400M`, using the local Hugging Face model files under `weights/nvidia/C-RADIOv4-SO400M/`.
